@@ -1,0 +1,369 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>LEGO Voxelizer</title>
+<style>
+  :root { color-scheme: dark; }
+  html, body { margin: 0; padding: 0; height: 100%; background: #0f1115; color: #e7e7ea; font-family: system-ui, -apple-system, sans-serif; }
+  #app { display: grid; grid-template-columns: 320px 1fr; height: 100vh; }
+  #panel { padding: 16px; overflow-y: auto; border-right: 1px solid #1e222a; }
+  #panel h1 { font-size: 16px; margin: 0 0 12px; }
+  #panel label { display: block; font-size: 12px; color: #9aa0aa; margin-top: 10px; }
+  #panel input[type=number], #panel select { width: 100%; padding: 6px 8px; background: #1a1d24; color: inherit; border: 1px solid #262b36; border-radius: 6px; }
+  #panel button { margin-top: 12px; width: 100%; padding: 10px; background: #3b82f6; color: white; border: 0; border-radius: 6px; font-weight: 600; cursor: pointer; }
+  #panel button:disabled { background: #2a3140; cursor: wait; }
+  #panel .row { display: flex; gap: 8px; align-items: center; }
+  #viewer { position: relative; }
+  #viewer canvas { display: block; }
+  #overlay { position: absolute; top: 12px; left: 12px; font-size: 12px; color: #9aa0aa; pointer-events: none; }
+  #parts { margin-top: 14px; font-size: 12px; }
+  #parts table { width: 100%; border-collapse: collapse; }
+  #parts td, #parts th { padding: 4px 6px; text-align: left; border-bottom: 1px solid #1e222a; }
+  #download { display: none; margin-top: 10px; }
+  #download a { color: #60a5fa; }
+  .err { color: #f87171; margin-top: 8px; font-size: 12px; white-space: pre-wrap; }
+  .tabs { display: flex; gap: 4px; margin-bottom: 12px; background: #1a1d24; padding: 3px; border-radius: 8px; }
+  .tab { flex: 1; padding: 7px; font-size: 12px; text-align: center; border-radius: 6px; cursor: pointer; color: #9aa0aa; user-select: none; }
+  .tab.active { background: #262b36; color: #e7e7ea; }
+  .status { margin-top: 8px; font-size: 12px; color: #9aa0aa; }
+  .hidden { display: none !important; }
+</style>
+</head>
+<body>
+<div id="app">
+  <aside id="panel">
+    <h1>LEGO Voxelizer</h1>
+
+    <div class="tabs" role="tablist">
+      <div class="tab active" data-mode="mesh">Upload 3D model</div>
+      <div class="tab" data-mode="image">Upload image (AI)</div>
+    </div>
+
+    <div id="mode-mesh">
+      <label>3D model (.glb, .obj, .stl, .ply)</label>
+      <input id="file" type="file" accept=".glb,.gltf,.obj,.stl,.ply" />
+    </div>
+
+    <div id="mode-image" class="hidden">
+      <label>Character image (.png, .jpg)</label>
+      <input id="image-file" type="file" accept="image/*" />
+      <div class="row" style="margin-top:8px">
+        <input id="skip-rembg" type="checkbox" />
+        <label for="skip-rembg" style="margin:0">Skip auto background removal</label>
+      </div>
+      <p style="font-size:11px; color:#9aa0aa; margin-top:8px; line-height:1.4">
+        Sends to hosted Hunyuan3D via Replicate. Takes 30s–4min. Requires
+        <code>REPLICATE_API_TOKEN</code> set on the server.
+      </p>
+    </div>
+
+    <label>Target height (studs)</label>
+    <input id="studs" type="number" min="4" max="120" value="40" />
+
+    <label>Brick count / detail</label>
+    <select id="detail-scale">
+      <option value="0.5">Fewer bricks, smaller build</option>
+      <option value="1.0" selected>Normal</option>
+      <option value="1.5">More detail, more bricks</option>
+    </select>
+
+    <div class="row">
+      <input id="hollow" type="checkbox" />
+      <label for="hollow" style="margin:0">Hollow (shell only)</label>
+    </div>
+
+    <label>Rotate model before LEGO conversion</label>
+    <div class="row">
+      <select id="rotate-x" aria-label="Rotate around X axis">
+        <option value="0">X 0°</option>
+        <option value="90">X 90°</option>
+        <option value="180">X 180°</option>
+        <option value="270">X 270°</option>
+      </select>
+      <select id="rotate-y" aria-label="Rotate around Y axis">
+        <option value="0">Y 0°</option>
+        <option value="90">Y 90°</option>
+        <option value="180">Y 180°</option>
+        <option value="270">Y 270°</option>
+      </select>
+      <select id="rotate-z" aria-label="Rotate around Z axis">
+        <option value="0">Z 0°</option>
+        <option value="90">Z 90°</option>
+        <option value="180">Z 180°</option>
+        <option value="270">Z 270°</option>
+      </select>
+    </div>
+
+    <label>Color mode</label>
+    <select id="forced-color">
+      <option value="-1">Use model colors / default gray</option>
+      <option value="0">White</option>
+      <option value="1">Light Bluish Gray</option>
+      <option value="2">Dark Bluish Gray</option>
+      <option value="3">Black</option>
+      <option value="4">Red</option>
+      <option value="5">Reddish Brown</option>
+      <option value="6">Orange</option>
+      <option value="7">Yellow</option>
+      <option value="8">Green</option>
+      <option value="9">Bright Green</option>
+      <option value="10">Blue</option>
+      <option value="11">Light Blue</option>
+      <option value="12">Purple</option>
+      <option value="13">Pink</option>
+      <option value="14">Tan</option>
+    </select>
+
+    <button id="go">Convert to LEGO</button>
+    <div id="status" class="status"></div>
+    <div id="err" class="err"></div>
+
+    <div id="download">
+      <a id="ldraw-link" download="model.ldr">Download .ldr (open in Studio / LeoCAD)</a>
+      <div style="margin-top:8px">
+        <button id="layers-btn" type="button" style="padding:8px; font-weight:500; background:#2a3140">Download layer images (.zip)</button>
+      </div>
+    </div>
+
+    <div id="parts"></div>
+  </aside>
+  <main id="viewer">
+    <div id="overlay">Drag to orbit · scroll to zoom</div>
+  </main>
+</div>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+    "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+  }
+}
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+const viewer = document.getElementById('viewer');
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x0f1115);
+
+const camera = new THREE.PerspectiveCamera(45, viewer.clientWidth / viewer.clientHeight, 0.1, 5000);
+camera.position.set(80, 80, 80);
+
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(window.devicePixelRatio);
+renderer.setSize(viewer.clientWidth, viewer.clientHeight);
+viewer.appendChild(renderer.domElement);
+
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true;
+
+scene.add(new THREE.AmbientLight(0xffffff, 0.55));
+const dir = new THREE.DirectionalLight(0xffffff, 0.9);
+dir.position.set(1, 2, 1);
+scene.add(dir);
+
+const grid = new THREE.GridHelper(200, 20, 0x333333, 0x222222);
+scene.add(grid);
+
+let modelGroup = null;
+
+function render() {
+  requestAnimationFrame(render);
+  controls.update();
+  renderer.render(scene, camera);
+}
+render();
+
+window.addEventListener('resize', () => {
+  camera.aspect = viewer.clientWidth / viewer.clientHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(viewer.clientWidth, viewer.clientHeight);
+});
+
+const STUD_XY = 1.0;
+const BRICK_H = 1.2; // 9.6/8.0 aspect
+
+function renderBricks(bricks, size) {
+  if (modelGroup) scene.remove(modelGroup);
+  modelGroup = new THREE.Group();
+
+  // Group bricks by color for instanced meshes.
+  const byColor = new Map();
+  for (const b of bricks) {
+    const key = `${b.r},${b.g},${b.b}`;
+    if (!byColor.has(key)) byColor.set(key, []);
+    byColor.get(key).push(b);
+  }
+
+  const [sx, sy, sz] = size;
+  const cx = sx / 2;
+  const cy = sy / 2;
+
+  for (const [key, group] of byColor) {
+    const [r, g, b_] = key.split(',').map(Number);
+    const color = new THREE.Color(r / 255, g / 255, b_ / 255);
+    const mat = new THREE.MeshLambertMaterial({ color });
+    const geo = new THREE.BoxGeometry(1, 1, 1);
+    const inst = new THREE.InstancedMesh(geo, mat, group.length);
+    const m = new THREE.Matrix4();
+    for (let i = 0; i < group.length; i++) {
+      const br = group[i];
+      m.compose(
+        new THREE.Vector3(
+          (br.x + br.w / 2 - cx) * STUD_XY,
+          (br.z + 0.5) * BRICK_H,
+          (br.y + br.d / 2 - cy) * STUD_XY,
+        ),
+        new THREE.Quaternion(),
+        new THREE.Vector3(br.w * STUD_XY * 0.98, BRICK_H * 0.98, br.d * STUD_XY * 0.98),
+      );
+      inst.setMatrixAt(i, m);
+    }
+    inst.instanceMatrix.needsUpdate = true;
+    modelGroup.add(inst);
+  }
+
+  scene.add(modelGroup);
+
+  // Frame the camera to the model.
+  const box = new THREE.Box3().setFromObject(modelGroup);
+  const sphere = box.getBoundingSphere(new THREE.Sphere());
+  controls.target.copy(sphere.center);
+  const d = sphere.radius * 2.4;
+  camera.position.set(sphere.center.x + d, sphere.center.y + d, sphere.center.z + d);
+  camera.near = 0.1;
+  camera.far = d * 20;
+  camera.updateProjectionMatrix();
+}
+
+function renderParts(parts, total) {
+  const el = document.getElementById('parts');
+  const rows = parts.map(p => `<tr><td>${p.w}×${p.d}</td><td>${p.color}</td><td>${p.count}</td></tr>`).join('');
+  el.innerHTML = `<div style="margin-bottom:4px">Total bricks: <strong>${total}</strong></div>
+    <table><thead><tr><th>Size</th><th>Color</th><th>#</th></tr></thead><tbody>${rows}</tbody></table>`;
+}
+
+const goBtn = document.getElementById('go');
+const errEl = document.getElementById('err');
+const statusEl = document.getElementById('status');
+const dlSection = document.getElementById('download');
+const ldrawLink = document.getElementById('ldraw-link');
+const layersBtn = document.getElementById('layers-btn');
+
+let mode = 'mesh';
+for (const tab of document.querySelectorAll('.tab')) {
+  tab.addEventListener('click', () => {
+    document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
+    tab.classList.add('active');
+    mode = tab.dataset.mode;
+    document.getElementById('mode-mesh').classList.toggle('hidden', mode !== 'mesh');
+    document.getElementById('mode-image').classList.toggle('hidden', mode !== 'image');
+  });
+}
+
+layersBtn.addEventListener('click', async () => {
+  errEl.textContent = '';
+  if (mode !== 'mesh') {
+    errEl.textContent = 'Layer images are only available for the 3D model tab right now.';
+    return;
+  }
+  const f = document.getElementById('file').files[0];
+  if (!f) { errEl.textContent = 'Pick a 3D file first.'; return; }
+
+  const fd = new FormData();
+  fd.append('file', f);
+  fd.append('target_studs', document.getElementById('studs').value);
+  fd.append('detail_scale', document.getElementById('detail-scale').value);
+  fd.append('hollow', document.getElementById('hollow').checked ? 'true' : 'false');
+  fd.append('rotate_x', document.getElementById('rotate-x').value);
+  fd.append('rotate_y', document.getElementById('rotate-y').value);
+  fd.append('rotate_z', document.getElementById('rotate-z').value);
+  fd.append('forced_color_idx', document.getElementById('forced-color').value);
+
+  layersBtn.disabled = true;
+  layersBtn.textContent = 'Rendering layers...';
+  try {
+    const r = await fetch('/api/layer-images', { method: 'POST', body: fd });
+    if (!r.ok) throw new Error(await r.text());
+    const blob = await r.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'lego-layers.zip';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  } catch (e) {
+    errEl.textContent = String(e.message || e);
+  } finally {
+    layersBtn.disabled = false;
+    layersBtn.textContent = 'Download layer images (.zip)';
+  }
+});
+
+goBtn.addEventListener('click', async () => {
+  errEl.textContent = '';
+  statusEl.textContent = '';
+
+  const studs = document.getElementById('studs').value;
+  const hollow = document.getElementById('hollow').checked;
+  const fd = new FormData();
+  fd.append('target_studs', studs);
+  fd.append('detail_scale', document.getElementById('detail-scale').value);
+  fd.append('hollow', hollow ? 'true' : 'false');
+  fd.append('rotate_x', document.getElementById('rotate-x').value);
+  fd.append('rotate_y', document.getElementById('rotate-y').value);
+  fd.append('rotate_z', document.getElementById('rotate-z').value);
+  fd.append('forced_color_idx', document.getElementById('forced-color').value);
+
+  let endpoint;
+  if (mode === 'mesh') {
+    const f = document.getElementById('file').files[0];
+    if (!f) { errEl.textContent = 'Pick a 3D file first.'; return; }
+    fd.append('file', f);
+    endpoint = '/api/convert';
+  } else {
+    const f = document.getElementById('image-file').files[0];
+    if (!f) { errEl.textContent = 'Pick an image first.'; return; }
+    fd.append('file', f);
+    fd.append('skip_rembg', document.getElementById('skip-rembg').checked ? 'true' : 'false');
+    endpoint = '/api/generate-and-convert';
+  }
+
+  goBtn.disabled = true;
+  goBtn.textContent = mode === 'image' ? 'Generating mesh...' : 'Voxelizing...';
+  statusEl.textContent = mode === 'image'
+    ? 'Sending to Hunyuan3D — this takes 30–90s.'
+    : '';
+
+  try {
+    const r = await fetch(endpoint, { method: 'POST', body: fd });
+    if (!r.ok) {
+      const t = await r.text();
+      throw new Error(t);
+    }
+    const data = await r.json();
+    renderBricks(data.bricks, data.size);
+    renderParts(data.parts_list, data.brick_count);
+
+    const blob = new Blob([data.ldraw], { type: 'text/plain' });
+    ldrawLink.href = URL.createObjectURL(blob);
+    dlSection.style.display = 'block';
+    statusEl.textContent = '';
+  } catch (e) {
+    errEl.textContent = String(e.message || e);
+    statusEl.textContent = '';
+  } finally {
+    goBtn.disabled = false;
+    goBtn.textContent = 'Convert to LEGO';
+  }
+});
+</script>
+</body>
+</html>

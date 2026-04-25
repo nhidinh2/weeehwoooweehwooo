@@ -1,0 +1,17 @@
+__pycache__/
+*.pyc
+.venv/
+venv/
+.env
+.env.*
+*.local.env
+.DS_Store
+.claude/
+.cursor/
+uploads/
+output/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+dist/
+build/
