@@ -21,7 +21,7 @@ DEFAULT_VERSION = os.getenv(
 
 REPLICATE_API = "https://api.replicate.com/v1"
 POLL_INTERVAL_S = 2.0
-MAX_WAIT_S = 240.0
+MAX_WAIT_S = float(os.getenv("REPLICATE_MAX_WAIT_S", "600"))
 
 
 class GenerationError(RuntimeError):
@@ -77,11 +77,21 @@ async def image_to_glb(image_bytes: bytes, mime: str = "image/png") -> bytes:
             )
         pred = r.json()
         get_url = pred["urls"]["get"]
+        cancel_url = pred["urls"].get("cancel")
 
         start = time.time()
         while True:
-            if time.time() - start > MAX_WAIT_S:
-                raise GenerationError("Hunyuan generation timed out")
+            elapsed = time.time() - start
+            if elapsed > MAX_WAIT_S:
+                if cancel_url:
+                    try:
+                        await client.post(cancel_url, headers=headers, timeout=10.0)
+                    except Exception:
+                        pass
+                raise GenerationError(
+                    f"Hunyuan generation timed out after {int(elapsed)}s "
+                    f"(MAX_WAIT_S={int(MAX_WAIT_S)}). Set REPLICATE_MAX_WAIT_S to wait longer."
+                )
             await asyncio.sleep(POLL_INTERVAL_S)
             r = await client.get(get_url, headers=headers)
             r.raise_for_status()

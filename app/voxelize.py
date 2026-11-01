@@ -49,27 +49,108 @@ def _sample_colors_for_voxels(
 ) -> np.ndarray:
     """Return (N, 3) uint8 RGB for each voxel by nearest-point on mesh."""
     # trimesh.proximity.closest_point returns (points, distances, triangle_id)
-    _, _, tri_ids = trimesh.proximity.closest_point(mesh, voxel_centers)
+    closest_pts, _, tri_ids = trimesh.proximity.closest_point(mesh, voxel_centers)
 
     visual = mesh.visual
     rgb = np.full((len(voxel_centers), 3), 200, dtype=np.uint8)  # default gray
 
+    # 1) explicit per-face colors
     try:
         if hasattr(visual, "face_colors") and visual.face_colors is not None:
             fc = np.asarray(visual.face_colors)
             if fc.ndim == 2 and fc.shape[0] == len(mesh.faces):
-                rgb = fc[tri_ids, :3].astype(np.uint8)
-                return rgb
+                return fc[tri_ids, :3].astype(np.uint8)
+    except Exception:
+        pass
+
+    # 2) explicit per-vertex colors
+    try:
         if hasattr(visual, "vertex_colors") and visual.vertex_colors is not None:
             vc = np.asarray(visual.vertex_colors)
             if vc.ndim == 2 and vc.shape[0] == len(mesh.vertices):
-                # average the three vertex colors of each triangle
-                face_verts = mesh.faces[tri_ids]           # (N, 3)
-                tri_rgb = vc[face_verts, :3].mean(axis=1)  # (N, 3)
-                rgb = tri_rgb.astype(np.uint8)
+                face_verts = mesh.faces[tri_ids]
+                return vc[face_verts, :3].mean(axis=1).astype(np.uint8)
+    except Exception:
+        pass
+
+    # 3) UV-mapped PBR texture (Hunyuan3D output uses this)
+    try:
+        sampled = _sample_uv_texture(mesh, closest_pts, tri_ids)
+        if sampled is not None:
+            return sampled
+    except Exception:
+        pass
+
+    # 4) flat baseColorFactor (no texture, just a single PBR color)
+    try:
+        mat = getattr(visual, "material", None)
+        bcf = getattr(mat, "baseColorFactor", None) if mat is not None else None
+        if bcf is not None:
+            bcf = np.asarray(bcf, dtype=float).reshape(-1)
+            if bcf.size >= 3:
+                flat = (bcf[:3] * 255.0).clip(0, 255).astype(np.uint8)
+                rgb[:] = flat
                 return rgb
     except Exception:
         pass
+
+    return rgb
+
+
+def _sample_uv_texture(
+    mesh: trimesh.Trimesh,
+    closest_pts: np.ndarray,
+    tri_ids: np.ndarray,
+    k_neighbors: int = 8,
+) -> np.ndarray | None:
+    """Sample the mesh's PBR baseColorTexture at the UV of each voxel center.
+
+    Hunyuan-style meshes duplicate vertices at UV seams (same 3D position, two
+    different UVs). Using the closest triangle's interpolated UV is fragile —
+    the picked face often points to a stray "back" region of the atlas. We
+    instead grab the K nearest *vertices* via the KD-tree, sample the texture
+    at each of their UVs, and take the median RGB. Robust to UV-seam splits.
+    """
+    visual = mesh.visual
+    uv = getattr(visual, "uv", None)
+    if uv is None or len(uv) != len(mesh.vertices):
+        return None
+    mat = getattr(visual, "material", None)
+    if mat is None:
+        return None
+    img = getattr(mat, "baseColorTexture", None) or getattr(mat, "image", None)
+    if img is None:
+        return None
+
+    tex = np.asarray(img.convert("RGB"))  # (H, W, 3) uint8
+    th, tw = tex.shape[:2]
+
+    # K nearest vertices for each voxel center (closest_pts ≈ voxel surface point).
+    k = min(k_neighbors, len(mesh.vertices))
+    _, vert_idx = mesh.kdtree.query(closest_pts, k=k)
+    if k == 1:
+        vert_idx = vert_idx[:, None]
+
+    # Sample texture at each neighbor vertex's UV.
+    nbr_uv = uv[vert_idx]                                 # (N, k, 2)
+    u = nbr_uv[..., 0] - np.floor(nbr_uv[..., 0])
+    v = nbr_uv[..., 1] - np.floor(nbr_uv[..., 1])
+    px = np.clip((u * tw).astype(int), 0, tw - 1)
+    py = np.clip(((1.0 - v) * th).astype(int), 0, th - 1)
+    nbr_rgb = tex[py, px]                                  # (N, k, 3)
+
+    rgb = np.median(nbr_rgb, axis=1).astype(np.uint8)      # (N, 3)
+
+    # Modulate by baseColorFactor if present (PBR spec: texture × factor).
+    # trimesh stores it as uint8 [0,255]; the spec is float [0,1]. Normalize.
+    bcf = getattr(mat, "baseColorFactor", None)
+    if bcf is not None:
+        bcf = np.asarray(bcf, dtype=float).reshape(-1)
+        if bcf.size >= 3:
+            if bcf[:3].max() > 1.0:
+                bcf = bcf / 255.0
+            if not np.allclose(bcf[:3], 1.0):
+                rgb = (rgb.astype(float) * bcf[:3]).clip(0, 255).astype(np.uint8)
 
     return rgb
 
@@ -249,6 +330,36 @@ def pack_bricks(color_grid: np.ndarray) -> Model:
         prev_seams = _layer_seam_set(placed)
         for x, y, w, d, c in placed:
             bricks.append(Brick(x=x, y=y, z=z, w=w, d=d, color_idx=c))
+
+    return Model(bricks=bricks, size_x=W, size_y=D, size_z=H)
+
+
+def pack_bricks_brickgpt(color_grid: np.ndarray) -> Model:
+    """Pack via vendored BrickGPT mesh2brick (connectivity-aware, fixes shearing).
+
+    BrickGPT's packer is monochrome — it operates on binary occupancy. We re-attach
+    each output brick's color by taking the most common LEGO palette index among
+    the source voxels in the brick's footprint (ties broken by lower index).
+    """
+    from .brickgpt import voxel2brick as _bgpt_voxel2brick
+
+    W, D, H = color_grid.shape
+    occ = color_grid >= 0
+    if not occ.any():
+        return Model(bricks=[], size_x=W, size_y=D, size_z=H)
+
+    raw_bricks = _bgpt_voxel2brick(occ)
+
+    bricks: list[Brick] = []
+    for b in raw_bricks:
+        # BrickGPT Brick: h spans x, w spans y, z is layer. Map to ours: w=h, d=w.
+        sub = color_grid[b.x:b.x + b.h, b.y:b.y + b.w, b.z]
+        sub = sub[sub >= 0]
+        if sub.size == 0:
+            continue
+        vals, counts = np.unique(sub, return_counts=True)
+        color_idx = int(vals[np.argmax(counts)])
+        bricks.append(Brick(x=b.x, y=b.y, z=b.z, w=b.h, d=b.w, color_idx=color_idx))
 
     return Model(bricks=bricks, size_x=W, size_y=D, size_z=H)
 

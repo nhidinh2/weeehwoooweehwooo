@@ -12,6 +12,11 @@
   #panel h1 { font-size: 16px; margin: 0 0 12px; }
   #panel label { display: block; font-size: 12px; color: #9aa0aa; margin-top: 10px; }
   #panel input[type=number], #panel select { width: 100%; padding: 6px 8px; background: #1a1d24; color: inherit; border: 1px solid #262b36; border-radius: 6px; }
+  #panel input[type=range] { width: 100%; }
+  .rot-row { display: grid; grid-template-columns: 18px 1fr 44px; gap: 6px; align-items: center; margin-top: 4px; }
+  .rot-row .rot-label { font-size: 11px; color: #9aa0aa; }
+  .rot-row .rot-val { font-size: 11px; color: #e7e7ea; text-align: right; font-variant-numeric: tabular-nums; }
+  .rot-reset { margin-top: 4px; font-size: 11px; color: #60a5fa; background: none; border: 0; padding: 0; cursor: pointer; width: auto !important; }
   #panel button { margin-top: 12px; width: 100%; padding: 10px; background: #3b82f6; color: white; border: 0; border-radius: 6px; font-weight: 600; cursor: pointer; }
   #panel button:disabled { background: #2a3140; cursor: wait; }
   #panel .row { display: flex; gap: 8px; align-items: center; }
@@ -69,32 +74,34 @@
       <option value="1.5">More detail, more bricks</option>
     </select>
 
+    <label>Brick packer</label>
+    <select id="packer">
+      <option value="greedy" selected>Greedy (fast, color-aware)</option>
+      <option value="brickgpt">BrickGPT (more stable, slower, monochrome-ish)</option>
+    </select>
+
     <div class="row">
       <input id="hollow" type="checkbox" />
       <label for="hollow" style="margin:0">Hollow (shell only)</label>
     </div>
 
-    <label>Rotate model before LEGO conversion</label>
-    <div class="row">
-      <select id="rotate-x" aria-label="Rotate around X axis">
-        <option value="0">X 0°</option>
-        <option value="90">X 90°</option>
-        <option value="180">X 180°</option>
-        <option value="270">X 270°</option>
-      </select>
-      <select id="rotate-y" aria-label="Rotate around Y axis">
-        <option value="0">Y 0°</option>
-        <option value="90">Y 90°</option>
-        <option value="180">Y 180°</option>
-        <option value="270">Y 270°</option>
-      </select>
-      <select id="rotate-z" aria-label="Rotate around Z axis">
-        <option value="0">Z 0°</option>
-        <option value="90">Z 90°</option>
-        <option value="180">Z 180°</option>
-        <option value="270">Z 270°</option>
-      </select>
+    <label>Rotate model (10° steps — preview live, applied on Convert)</label>
+    <div class="rot-row">
+      <span class="rot-label">X</span>
+      <input id="rotate-x" type="range" min="0" max="350" step="10" value="0" aria-label="Rotate around X axis (tilt forward/back)" />
+      <span class="rot-val" id="rotate-x-val">0°</span>
     </div>
+    <div class="rot-row">
+      <span class="rot-label">Y</span>
+      <input id="rotate-y" type="range" min="0" max="350" step="10" value="0" aria-label="Rotate around Y axis (tilt left/right)" />
+      <span class="rot-val" id="rotate-y-val">0°</span>
+    </div>
+    <div class="rot-row">
+      <span class="rot-label">Z</span>
+      <input id="rotate-z" type="range" min="0" max="350" step="10" value="0" aria-label="Rotate around Z axis (spin)" />
+      <span class="rot-val" id="rotate-z-val">0°</span>
+    </div>
+    <button id="rotate-reset" class="rot-reset" type="button">reset rotation</button>
 
     <label>Color mode</label>
     <select id="forced-color">
@@ -122,6 +129,9 @@
 
     <div id="download">
       <a id="ldraw-link" download="model.ldr">Download .ldr (open in Studio / LeoCAD)</a>
+      <div id="glb-download" style="margin-top:6px; display:none">
+        <a id="glb-link" download="hunyuan.glb">Download generated mesh (.glb)</a>
+      </div>
       <div style="margin-top:8px">
         <button id="layers-btn" type="button" style="padding:8px; font-weight:500; background:#2a3140">Download layer images (.zip)</button>
       </div>
@@ -171,6 +181,17 @@ const grid = new THREE.GridHelper(200, 20, 0x333333, 0x222222);
 scene.add(grid);
 
 let modelGroup = null;
+
+// Map server-side rotate axes (post-normalized mesh has Z-up) onto viewer axes
+// (the viewer puts brick.z on world Y, brick.y on world Z). Server rotate_x →
+// viewer X, server rotate_y → viewer Z, server rotate_z → viewer Y.
+function applyViewerRotation() {
+  if (!modelGroup) return;
+  const rx = +document.getElementById('rotate-x').value * Math.PI / 180;
+  const ry = +document.getElementById('rotate-y').value * Math.PI / 180;
+  const rz = +document.getElementById('rotate-z').value * Math.PI / 180;
+  modelGroup.rotation.set(rx, rz, ry);
+}
 
 function render() {
   requestAnimationFrame(render);
@@ -229,6 +250,7 @@ function renderBricks(bricks, size) {
   }
 
   scene.add(modelGroup);
+  applyViewerRotation();
 
   // Frame the camera to the model.
   const box = new THREE.Box3().setFromObject(modelGroup);
@@ -254,6 +276,23 @@ const statusEl = document.getElementById('status');
 const dlSection = document.getElementById('download');
 const ldrawLink = document.getElementById('ldraw-link');
 const layersBtn = document.getElementById('layers-btn');
+
+for (const axis of ['x', 'y', 'z']) {
+  const slider = document.getElementById(`rotate-${axis}`);
+  const val = document.getElementById(`rotate-${axis}-val`);
+  slider.addEventListener('input', () => {
+    val.textContent = `${slider.value}°`;
+    applyViewerRotation();
+  });
+}
+document.getElementById('rotate-reset').addEventListener('click', () => {
+  for (const axis of ['x', 'y', 'z']) {
+    const s = document.getElementById(`rotate-${axis}`);
+    s.value = 0;
+    document.getElementById(`rotate-${axis}-val`).textContent = '0°';
+  }
+  applyViewerRotation();
+});
 
 let mode = 'mesh';
 for (const tab of document.querySelectorAll('.tab')) {
@@ -284,6 +323,7 @@ layersBtn.addEventListener('click', async () => {
   fd.append('rotate_y', document.getElementById('rotate-y').value);
   fd.append('rotate_z', document.getElementById('rotate-z').value);
   fd.append('forced_color_idx', document.getElementById('forced-color').value);
+  fd.append('packer', document.getElementById('packer').value);
 
   layersBtn.disabled = true;
   layersBtn.textContent = 'Rendering layers...';
@@ -321,6 +361,7 @@ goBtn.addEventListener('click', async () => {
   fd.append('rotate_y', document.getElementById('rotate-y').value);
   fd.append('rotate_z', document.getElementById('rotate-z').value);
   fd.append('forced_color_idx', document.getElementById('forced-color').value);
+  fd.append('packer', document.getElementById('packer').value);
 
   let endpoint;
   if (mode === 'mesh') {
@@ -355,6 +396,16 @@ goBtn.addEventListener('click', async () => {
     const blob = new Blob([data.ldraw], { type: 'text/plain' });
     ldrawLink.href = URL.createObjectURL(blob);
     dlSection.style.display = 'block';
+
+    const glbWrap = document.getElementById('glb-download');
+    const glbLink = document.getElementById('glb-link');
+    if (data.generated_glb_url) {
+      glbLink.href = data.generated_glb_url;
+      glbWrap.style.display = 'block';
+    } else {
+      glbWrap.style.display = 'none';
+    }
+
     statusEl.textContent = '';
   } catch (e) {
     errEl.textContent = String(e.message || e);
